@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Capsule launcher for macOS and Linux.
+# Open a terminal in this folder and run:  ./capsule
+# First start installs Python and Capsule's packages into ./runtime (nothing outside this folder).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RT="$ROOT/runtime"
+PY_VERSION="$(tr -d '[:space:]' < "$ROOT/system/python-version")"
+
+# Keep every installer cache and download inside this folder.
+export UV_CACHE_DIR="$RT/cache/uv"
+export UV_PYTHON_INSTALL_DIR="$RT/python"
+export UV_PYTHON_BIN_DIR="$RT/python/bin"
+export UV_TOOL_DIR="$RT/uv-tools"
+export UV_TOOL_BIN_DIR="$RT/uv-tools/bin"
+export UV_PYTHON_PREFERENCE="only-managed"
+export UV_NO_CONFIG=1
+export PIP_CACHE_DIR="$RT/cache/pip"
+export PIP_DISABLE_PIP_VERSION_CHECK=1
+export PYTHONNOUSERSITE=1
+export TMPDIR="$RT/tmp"
+mkdir -p "$RT/bin" "$RT/tmp" "$RT/cache"
+
+UV="$RT/bin/uv"
+if [ ! -x "$UV" ]; then
+  case "$(uname -s)" in
+    Darwin) os="apple-darwin" ;;
+    Linux)  os="unknown-linux-gnu" ;;
+    *) echo "[capsule] Unsupported system: $(uname -s). On Windows run capsule.cmd." >&2; exit 1 ;;
+  esac
+  case "$(uname -m)" in
+    arm64|aarch64) arch="aarch64" ;;
+    x86_64|amd64)  arch="x86_64" ;;
+    *) echo "[capsule] Unsupported CPU: $(uname -m)" >&2; exit 1 ;;
+  esac
+  url="https://github.com/astral-sh/uv/releases/latest/download/uv-$arch-$os.tar.gz"
+  echo "[capsule] First start: downloading the Python installer (uv)..."
+  curl -fL --progress-bar "$url" -o "$RT/tmp/uv.tar.gz"
+  tar -xzf "$RT/tmp/uv.tar.gz" -C "$RT/bin" --strip-components=1
+  rm -f "$RT/tmp/uv.tar.gz"
+  chmod +x "$UV"
+fi
+
+VENV="$RT/venv"
+PY="$VENV/bin/python"
+# Recreate the environment if it is missing or broken (e.g. after moving the folder).
+if [ ! -x "$PY" ] || ! "$PY" -c "import sys" >/dev/null 2>&1; then
+  echo "[capsule] Installing Python $PY_VERSION into this folder..."
+  "$UV" python install "$PY_VERSION"
+  rm -rf "$VENV"
+  "$UV" venv --python "$PY_VERSION" --seed "$VENV"
+  rm -f "$VENV/.capsule-requirements"
+fi
+
+REQ="$ROOT/system/requirements.txt"
+STAMP="$VENV/.capsule-requirements"
+if [ ! -f "$STAMP" ] || ! cmp -s "$REQ" "$STAMP"; then
+  echo "[capsule] Installing Capsule packages..."
+  "$UV" pip install --python "$PY" -r "$REQ"
+  cp "$REQ" "$STAMP"
+fi
+
+exec "$PY" "$ROOT/system/server.py" "$@"
